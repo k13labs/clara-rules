@@ -306,7 +306,7 @@
           {:keys [plan projected]} (analyze-and-evaluate lhs [])]
       (is (= #{} (:ancestor-bindings plan)))
       (is (= #{:?c} (:rhs-bindings plan)))
-      (is (= {{:?c nil} 1} projected)))))
+      (is (= {{} 1} projected)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Negation scope and complex negations
@@ -331,7 +331,7 @@
                                                               {:type :A :f1 50 :f2 0}])]
       (is (= #{} (:ancestor-bindings plan)))
       (is (= #{:?y} (:rhs-bindings plan)))
-      (is (= {{:?y nil} 1} projected))))
+      (is (= {{} 1} projected))))
 
   (testing "negation :fact-binding is local and not exported to later conditions"
     (assert-error-reason
@@ -375,7 +375,7 @@
                 (->fact-condition :B ['(= ?l f1) '(= 99 ?l)])]]
           {:keys [projected]} (analyze-and-evaluate lhs [{:type :A :f1 10 :f2 0}
                                                          {:type :B :f1 20 :f2 0}])]
-      (is (= {{:?l nil} 1} projected))))
+      (is (= {{} 1} projected))))
 
   (testing "top-level negated conjunction with shared local variable matches"
     (let [lhs [[:not [:and (->fact-condition :A ['(= ?l f1)]) (->fact-condition :B ['(= ?l f1)])]]]
@@ -464,7 +464,7 @@
           {:keys [projected]} (analyze-and-evaluate lhs [{:type :A :f1 1 :f2 0}
                                                          {:type :B :f1 1 :f2 0}])]
       (is (= {{:?x 1 :?m 0 :?n 0} 1
-              {:?x 1 :?m 0 :?n nil} 1}
+              {:?x 1 :?m 0} 1}
              projected)
           "accepted when an outer non-accumulator binds ?x on every path")))
 

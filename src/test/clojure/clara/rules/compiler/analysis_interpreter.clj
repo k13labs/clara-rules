@@ -87,9 +87,8 @@
 
 (defn- evaluate-constraint-arg
   "Evaluates one operand inside a micro-domain constraint against `fact` and binding map `env`.
-  Supports `'this`, the hardcoded micro-domain field symbols in `micro-domain-fact-fields` (`'f1`,
-  `'f2`), `?`-prefixed variables in `env`, keyword-lookup forms like `(:f1 ?fact)`, and literal
-  constants."
+  Supports `'this`, the hardcoded micro-domain field symbols in `micro-domain-fact-fields`,
+  `?`-prefixed variables in `env`, keyword-lookup forms like `(:f1 ?fact)`, and literal constants."
   [fact env form]
   (cond
     (= 'this form) fact
@@ -129,8 +128,8 @@
 (defn- extract-alpha-binding-keys
   "Returns the keyword bindings produced by a fact condition's alpha node."
   [{:keys [constraints fact-binding]}]
-  (let [[bound-variables _] (classify-variables constraints)]
-    (cond-> (into #{} (map keyword) bound-variables)
+  (let [[bound _] (classify-variables constraints)]
+    (cond-> (into #{} (map keyword) bound)
       fact-binding (conj fact-binding))))
 
 (defn- partition-fact-constraints
@@ -150,9 +149,9 @@
       bindings
 
       :unification
-      (let [evaluated-values (mapv #(evaluate-constraint-arg fact bindings %) value-forms)
-            first-value (first evaluated-values)]
-        (when (every? #(= first-value %) (rest evaluated-values))
+      (let [[first-value & rest-values]
+            (mapv #(evaluate-constraint-arg fact bindings %) value-forms)]
+        (when (every? #(= first-value %) rest-values)
           (reduce (fn [acc-bindings variable]
                     (assoc acc-bindings (keyword variable) first-value))
                   bindings
@@ -408,7 +407,7 @@
           leaves))
 
 (defn- assert-expected-bindings!
-  [label expected actual unit]
+  [{:keys [label expected actual unit]}]
   (when (and (some? expected) (not= expected actual))
     (throw (ex-info (format "%s disagrees with interpreter." label)
                     {:type ::ancestor-bindings-mismatch
@@ -419,10 +418,10 @@
 (defn- evaluate-analyzed-units
   [{:keys [units tokens ancestor-bindings facts]}]
   (reduce (fn [[current-tokens current-bindings] unit]
-            (assert-expected-bindings! "Unit :ancestor-bindings-before"
-                                       (:ancestor-bindings-before unit)
-                                       current-bindings
-                                       unit)
+            (assert-expected-bindings! {:label "Unit :ancestor-bindings-before"
+                                        :expected (:ancestor-bindings-before unit)
+                                        :actual current-bindings
+                                        :unit unit})
             (let [clauses (:clauses unit)
                   clause-results (mapv (fn [clause]
                                          (let [leaves (if (map? clause) (:leaves clause) clause)]
@@ -433,13 +432,13 @@
                                              :facts facts})))
                                        clauses)
                   out-tokens (into [] (mapcat first) clause-results)
-                  out-bindings (if (= 1 (count clause-results))
-                                 (second (first clause-results))
-                                 (apply set/intersection (map second clause-results)))]
-              (assert-expected-bindings! "Unit :ancestor-bindings-after"
-                                         (:ancestor-bindings-after unit)
-                                         out-bindings
-                                         unit)
+                  out-bindings (->> clause-results
+                                    (map second)
+                                    (apply set/intersection))]
+              (assert-expected-bindings! {:label "Unit :ancestor-bindings-after"
+                                          :expected (:ancestor-bindings-after unit)
+                                          :actual out-bindings
+                                          :unit unit})
               [out-tokens out-bindings]))
           [tokens ancestor-bindings]
           units))
@@ -451,10 +450,9 @@
                                                             :tokens [{}]
                                                             :ancestor-bindings #{}
                                                             :facts facts})]
-    (assert-expected-bindings! "Top-level :ancestor-bindings"
-                               ancestor-bindings
-                               out-bindings
-                               nil)
+    (assert-expected-bindings! {:label "Top-level :ancestor-bindings"
+                                :expected ancestor-bindings
+                                :actual out-bindings})
     {:tokens out-tokens
      :ancestor-bindings out-bindings}))
 
@@ -501,33 +499,46 @@
 
 (declare summarize-conjunctive-leaf)
 
+(defn- summarize-conjunctive-path
+  [path]
+  (let [leaves (mapv summarize-conjunctive-leaf path)
+        path-bound (into #{} (mapcat :bound) leaves)
+        path-unbound (-> #{}
+                         (into (mapcat :unbound) leaves)
+                         (set/difference path-bound))
+        path-negation-locals (-> #{}
+                                 (into (mapcat :negation-locals) leaves)
+                                 (set/difference path-bound))]
+    {:bound path-bound
+     :unbound path-unbound
+     :negation-locals path-negation-locals}))
+
 (defn- summarize-complex-negation-paths
+  "Summarizes `:unbound` and `:negation-locals` for `[:not inner-condition]`.
+
+  `:negation-locals` are variables bound in equality positions inside a negation: they are never
+  exported outside the negation and are valid without an outer binder, but if any enclosing
+  positive condition binds the same variable, the negation must wait for it so the variable joins
+  instead of acting as an existential local.
+
+  Expands `inner-condition` into flat conjunctive paths (keeping nested complex negations opaque)
+  and summarizes each leaf via mutual recursion with `summarize-conjunctive-leaf`, so nested
+  complex negations propagate their own `:unbound` and `:negation-locals` upward."
   [inner-condition]
-  (let [inner-paths (expand-condition-paths inner-condition)
-        path-summaries (mapv (fn [path]
-                               (let [leaves (mapv summarize-conjunctive-leaf path)
-                                     path-bound (into #{} (mapcat :bound) leaves)
-                                     path-unbound (-> #{}
-                                                      (into (mapcat :unbound) leaves)
-                                                      (set/difference path-bound))
-                                     path-neg-locals (-> #{}
-                                                         (into (mapcat :negation-locals) leaves)
-                                                         (set/difference path-bound))]
-                                 {:bound path-bound
-                                  :unbound path-unbound
-                                  :negation-locals path-neg-locals}))
-                             inner-paths)]
+  (let [path-summaries (->> inner-condition
+                            expand-condition-paths
+                            (mapv summarize-conjunctive-path))]
     {:unbound (into #{} (mapcat :unbound) path-summaries)
-     :negation-locals (into (into #{} (mapcat :bound) path-summaries)
-                            (mapcat :negation-locals)
-                            path-summaries)}))
+     :negation-locals (-> #{}
+                          (into (mapcat :bound) path-summaries)
+                          (into (mapcat :negation-locals) path-summaries))}))
 
 (defn- summarize-fact-variables
   [{:keys [constraints fact-binding]}]
-  (let [[bound-variables free-variables] (classify-variables constraints)
+  (let [[bound unbound] (classify-variables constraints)
         fact-binding-symbol (keyword->symbol fact-binding)]
-    {:bound (cond-> bound-variables fact-binding-symbol (conj fact-binding-symbol))
-     :unbound free-variables}))
+    {:bound (cond-> bound fact-binding-symbol (conj fact-binding-symbol))
+     :unbound unbound}))
 
 (defn- summarize-conjunctive-leaf
   [leaf]
@@ -543,32 +554,32 @@
       (merge base (summarize-fact-variables leaf))
 
       :test
-      (assoc base :unbound (collect-variable-symbols (:constraints leaf)))
+      (assoc base :unbound (-> leaf :constraints collect-variable-symbols))
 
       :accumulator
-      (let [{:keys [bound unbound]} (summarize-fact-variables (:from leaf))
-            result-binding-symbol (keyword->symbol (:result-binding leaf))]
+      (let [{:keys [bound unbound]} (-> leaf :from summarize-fact-variables)
+            result-binding-symbol (-> leaf :result-binding keyword->symbol)]
         (assoc base
                :bound (cond-> bound result-binding-symbol (conj result-binding-symbol))
                :unbound unbound))
 
       :exists
-      (let [[bound-variables free-variables] (classify-variables (:constraints (second leaf)))]
+      (let [[bound unbound] (-> leaf second :constraints classify-variables)]
         (assoc base
-               :bound bound-variables
-               :unbound free-variables))
+               :bound bound
+               :unbound unbound))
 
       :fact-negation
-      (let [{:keys [bound unbound]} (summarize-fact-variables (second leaf))]
+      (let [{:keys [bound unbound]} (-> leaf second summarize-fact-variables)]
         (assoc base
                :unbound unbound
                :negation-locals bound))
 
       :test-negation
-      (assoc base :unbound (collect-variable-symbols (:constraints (second leaf))))
+      (assoc base :unbound (-> leaf second :constraints collect-variable-symbols))
 
       :complex-negation
-      (merge base (summarize-complex-negation-paths (second leaf))))))
+      (merge base (-> leaf second summarize-complex-negation-paths)))))
 
 (defn sort-conjunctive-path
   "Sorts a flat conjunctive path of leaves: needs bound, negation locals wait for remaining binders,
@@ -648,16 +659,12 @@
 ;;; ---------------------------------------------------------------------------
 
 (defn project-rhs-bindings
-  "Projects `tokens` onto `rhs-bindings` (defaulting absent keys to `nil`) and returns a
+  "Projects `tokens` onto `rhs-bindings` (retaining only keys present in each token) and returns a
   `frequencies` multiset."
   [tokens rhs-bindings]
-  (letfn [(->token-bindings [token]
-            (into {}
-                  (map (fn [k] [k (get token k)]))
-                  rhs-bindings))]
-    (->> tokens
-         (map ->token-bindings)
-         frequencies)))
+  (->> tokens
+       (map #(select-keys % rhs-bindings))
+       frequencies))
 
 (defmacro mk-session
   [productions]
@@ -667,8 +674,8 @@
                  :compiler-cache false))
 
 (defn query-lhs-in-session
-  "Compiles `lhs` as a single Clara query in `mk-session`, inserts `facts`, fires rules, and
-  returns the resulting query binding maps as a vector."
+  "Compiles `lhs` as a single query in `mk-session`, inserts `facts`, fires rules, and returns the
+  resulting query binding maps as a vector."
   [lhs {:keys [params facts]
         :or {params #{}
              facts []}}]
@@ -683,8 +690,7 @@
 
 (defn query-expanded-paths-in-session
   "Expands `lhs` into flat conjunctive paths via `expand-lhs-paths`, queries each path as an
-  independent Clara query via `query-lhs-in-session`, and concatenates all resulting query binding
-  maps."
+  independent query via `query-lhs-in-session`, and concatenates all resulting query binding maps."
   [lhs opts]
   (->> lhs
        expand-lhs-paths

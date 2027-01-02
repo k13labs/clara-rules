@@ -1,6 +1,6 @@
 (ns clara.rules.compiler.analysis
   "Clause-aware DNF conversion, variable-scope analysis, topological sorting, and path-dependent
-  binding validation for Clara production LHS conditions.
+  binding validation for production LHS conditions.
 
   This namespace is for internal use and may change without notice."
   (:require [clara.rules.schema :as schema]
@@ -33,7 +33,7 @@
 
 (def ^:private ConditionConstraintAnalysis
   {:bound-variables #{s/Symbol}
-   :free-variables #{s/Symbol}
+   :unbound-variables #{s/Symbol}
    :alpha-constraints [schema/SExpr]
    :join-filter-constraints [schema/SExpr]
    :alpha-variable-keys #{s/Keyword}
